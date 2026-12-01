@@ -3,11 +3,11 @@ from __future__ import annotations
 from nicegui import ui
 
 from ..adapters.remote import Provider
-from .common import action, shell
+from .common import action, page_heading
 
 
 def settings_page(workbench):
-    shell("设置")
+    page_heading("设置")
     with ui.element("div").classes("sf-assets w-full"):
         with ui.card().classes("w-full"):
             ui.label("模型 API").classes("text-lg font-semibold")
@@ -51,7 +51,12 @@ def settings_page(workbench):
                    for key, field in (("opensubtitles", opensubtitles), ("subtitle_token", token), ("omdb", omdb))}
         options.update(match_media=media_match.value, default_sync=sync.value)
         await workbench.configure(provider, options, int(concurrency.value), int(rpm.value))
+        for field, saved in ((key, provider.key), (opensubtitles, options["opensubtitles"]),
+                             (token, options["subtitle_token"]), (omdb, options["omdb"])):
+            field.set_value("")
+            field.props('placeholder="已配置，留空保留"' if saved else 'placeholder=""')
+        clear_model.set_value(False)
+        clear_catalog.set_value(False)
         ui.notify("已保存设置")
-        ui.navigate.reload()
 
     ui.button("保存设置", on_click=save)

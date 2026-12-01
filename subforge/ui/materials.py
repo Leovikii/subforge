@@ -8,7 +8,7 @@ from nicegui import ui
 
 from ..core.naming import LANG, VIDEO, basename, subtitle_search_title
 from ..core.subtitles import FORMATS
-from .common import action, nas_dialog, shell
+from .common import action, nas_dialog, page_heading
 
 
 LANGUAGES = {"": "待识别", "ja": "日语", "en": "英语", "ko": "韩语", "zh": "中文", "fr": "法语", "other": "其他"}
@@ -62,7 +62,7 @@ def material_inputs(workbench, uploads, mounted):
 
 
 async def new_project(workbench):
-    shell("新建校对", back=True)
+    page_heading("新建校对", back=True)
     ui.label("素材").classes("text-lg font-semibold")
     message = ui.label("首次成功导入后保存工程草稿。可从任意素材开始。").classes("muted whitespace-pre-wrap")
     project = None

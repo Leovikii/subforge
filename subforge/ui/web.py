@@ -18,7 +18,7 @@ from nicegui import app, ui
 from ..services.workbench import Workbench
 from ..services import exports, review
 from ..storage.backup import restore_backup
-from .common import action, shell
+from .common import action, navigation, page_heading
 from .materials import LANGUAGES, new_project
 from .project import project_page
 from .settings import settings_page
@@ -87,9 +87,8 @@ def install(workbench: Workbench):
             return PlainTextResponse("Preview not found", 404)
         return FileResponse(path, media_type="video/mp4")
 
-    @ui.page("/")
     async def home():
-        shell("字幕工程")
+        page_heading("字幕工程")
         with ui.column().classes("sf-list w-full gap-3"):
             @action
             async def restore(event):
@@ -138,12 +137,19 @@ def install(workbench: Workbench):
                     continue
             return sorted(results, key=lambda row: row[-1], reverse=True)
 
-        async def render():
-            projects = await asyncio.to_thread(summaries)
+        projects = []
+        displayed = None
+
+        def render():
+            nonlocal displayed
             query = (search.value or "").strip().casefold()
+            shown = [row for row in projects if query in row[1]["title"].casefold()]
+            snapshot = shown, bool(projects)
+            if snapshot == displayed:
+                return
+            displayed = snapshot
             listing.clear()
             with listing:
-                shown = [row for row in projects if query in row[1]["title"].casefold()]
                 if not shown:
                     ui.label("没有匹配的工程" if projects else "还没有字幕工程").classes("muted")
                 for identifier, title, total, done, status, updated in shown:
@@ -157,25 +163,35 @@ def install(workbench: Workbench):
                         ui.badge(status, color="secondary" if status == "可导出" else "grey-9").props("rounded")
                         ui.label(datetime.fromtimestamp(updated).strftime("%m-%d %H:%M")).classes("muted text-sm")
 
-        search.on_value_change(lambda _: render())
-        await render()
-        ui.timer(7, render)
+        async def refresh():
+            nonlocal projects
+            projects = await asyncio.to_thread(summaries)
+            if not listing.is_deleted:
+                render()
 
-    @ui.page("/project/new")
+        search.on_value_change(lambda _: render())
+        await refresh()
+        ui.timer(7, refresh)
+
     async def create():
         await new_project(workbench)
 
-    @ui.page("/project/{identifier}")
-    async def project(identifier: str, stage: str = "", episode: int | None = None):
-        await project_page(workbench, identifier, stage=stage, episode=episode)
+    async def project(identifier: str, stage: str = "", episode: str = ""):
+        number = int(episode) if episode.isascii() and episode.isdecimal() and len(episode) <= 18 else None
+        await project_page(workbench, identifier, stage=stage, episode=number)
 
-    @ui.page("/tools")
     async def tools():
         await tools_page(workbench)
 
+    @ui.page("/")
+    @ui.page("/project/new")
+    @ui.page("/project/{identifier}")
+    @ui.page("/tools")
     @ui.page("/settings")
-    async def settings():
-        settings_page(workbench)
+    def workspace():
+        navigation()
+        ui.sub_pages({"/": home, "/project/new": create, "/project/{identifier}": project,
+                      "/tools": tools, "/settings": lambda: settings_page(workbench)}).classes("w-full")
 
 
 def main():

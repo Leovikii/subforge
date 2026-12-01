@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from statistics import median
@@ -17,6 +18,10 @@ TEXT_CODEC = {"ass", "ssa", "subrip", "srt", "mov_text", "webvtt", "text"}
 INCOMPLETE = re.compile(r"signs?|songs?|commentary|forced|歌词|招牌|评论", re.I)
 AUDIO_LANGUAGES = {"ja": {"ja", "jpn"}, "en": {"en", "eng"}, "ko": {"ko", "kor"},
                    "zh": {"zh", "zho", "chi", "cmn"}}
+
+
+class UnreliableTiming(ValueError):
+    pass
 
 
 def mounted_file(root: Path, relative: str, allowed: set[str]) -> Path:
@@ -126,10 +131,10 @@ def preview_clip(video: Path, format_: str, subtitle: bytes, position_ms: int, o
 
 
 def sync(track: Track, reference: Track | Path, *, audio_index: int | None = None,
-         allow_scale: bool = False, duration_ms: int | None = None) -> dict:
+         allow_scale: bool = False, duration_ms: int | None = None, require_confidence: bool = False) -> dict:
     ordinary = sorted((cue for cue in track.cues if not cue.special), key=lambda cue: (cue.start, cue.end))
     if len(ordinary) < 2:
-        raise ValueError("对轴至少需要两条普通对白")
+        raise UnreliableTiming("对轴至少需要两条普通对白")
     scratch = os.getenv("SUBFORGE_TMP")
     with tempfile.TemporaryDirectory(prefix="subforge-sync-", dir=scratch) as folder:
         base = Path(folder)
@@ -153,27 +158,38 @@ def sync(track: Track, reference: Track | Path, *, audio_index: int | None = Non
         options += ["--max-offset-seconds", str(min(60, max(.01, reference_end / 2000)))]
         if not allow_scale:
             options += ["--no-fix-framerate"]
-        run_tool(["ffsubsync", str(ref_path), "-i", str(input_path), "-o", str(output_path), "--encoding", "utf-8",
-                  *options], 360)
+        arguments = [str(ref_path), "-i", str(input_path), "-o", str(output_path), "--encoding", "utf-8", *options]
+        if require_confidence:
+            status = run_tool([sys.executable, "-m", "subforge.adapters._ffsubsync", *arguments,
+                               "--skip-sync-on-low-quality", "--quality-max-offset-seconds", "30"], 360).strip()
+            if status == b"rejected":
+                raise UnreliableTiming("缺少可匹配对白、匹配度过低或候选偏移超过 30 秒")
+            if status != b"accepted":
+                raise ValueError("ffsubsync 未返回有效的对轴状态")
+        else:
+            run_tool(["ffsubsync", *arguments], 360)
         if not output_path.is_file():
             raise ValueError("ffsubsync 没有生成候选")
         matched = read_track(".srt", output_path.read_bytes()).cues
     if [cue.text for cue in matched] != [cue.id for cue in ordinary]:
-        raise ValueError("工具输出改变了条目顺序或覆盖，请更换参照")
+        raise UnreliableTiming("工具输出改变了条目顺序或覆盖，请更换参照")
     old_span, new_span = ordinary[-1].start - ordinary[0].start, matched[-1].start - matched[0].start
     scale = new_span / old_span if allow_scale and old_span >= 1000 else 1.0
     if not 0.90 <= scale <= 1.10:
-        raise ValueError("计算出的速率变化超出安全预览范围，请核实剪辑")
+        raise UnreliableTiming("计算出的速率变化超出安全预览范围，请核实剪辑")
     offset = median(new.start - old.start * scale for old, new in zip(ordinary, matched))
     if any(abs(new.start - (old.start * scale + offset)) > 35 or abs(new.end - (old.end * scale + offset)) > 40
            for old, new in zip(ordinary, matched)):
-        raise ValueError("对轴结果与全局时间变换不一致，请核实剪辑或使用其他参考轨")
+        raise UnreliableTiming("对轴结果与全局时间变换不一致，请核实剪辑或使用其他参考轨")
     times = {old.id: [new.start, new.end] for old, new in zip(ordinary, matched)}
     warnings = []
     if isinstance(reference, Track):
         quality = overlap_by_segment(matched, reference_cues)
         if min(quality) < .45 or max(quality) - min(quality) > .40:
-            warnings.append("首、中、尾的对白时间吻合度不一致，请核对剪辑与漂移")
+            reason = "首、中、尾的对白时间吻合度不一致，请核对剪辑与漂移"
+            if require_confidence:
+                raise UnreliableTiming(reason)
+            warnings.append(reason)
     if abs(offset) > 30_000:
         warnings.append("整体偏移超过 30 秒，请核实参照版本")
     for cue in track.cues:
@@ -186,10 +202,31 @@ def sync(track: Track, reference: Track | Path, *, audio_index: int | None = Non
             warnings.append(f"{cue.id} 是特殊事件，确认其画面时机")
         times[cue.id] = [round(cue.start * scale + offset), round(cue.end * scale + offset)]
     if any(start < 0 or end <= start or (duration_ms and end > duration_ms + 50) for start, end in times.values()):
-        raise ValueError("候选包含越界或无效时间，请检查参照")
+        raise UnreliableTiming("候选包含越界或无效时间，请检查参照")
     track.render(times=times)
     samples = [[cue.id, cue.start, times[cue.id][0]] for cue in (ordinary[0], ordinary[len(ordinary)//2], ordinary[-1])]
     return {"offset": round(offset), "scale": round(scale, 7), "times": times, "warnings": warnings, "samples": samples}
+
+
+def sync_to_video(track: Track, video: Path) -> dict:
+    information = probe(video)
+    if not stream_options(information, "video"):
+        raise ValueError("文件不含有效视频轨")
+    duration = information.get("format", {}).get("duration")
+    duration_ms = round(float(duration) * 1000) if duration and duration != "N/A" else None
+    rejected_reference = False
+    if reference := subtitle_reference(video, stream_options(information, "subtitle"), duration_ms):
+        try:
+            return sync(track, reference[1], duration_ms=duration_ms, require_confidence=True)
+        except UnreliableTiming:
+            rejected_reference = True
+    audio = audio_reference(stream_options(information, "audio"))
+    if audio is None:
+        raise UnreliableTiming("源视频缺少可用的内封对白字幕或音轨")
+    aligned = sync(track, video, audio_index=audio["relative_index"], duration_ms=duration_ms, require_confidence=True)
+    if rejected_reference:
+        aligned["warnings"].insert(0, "内封对白字幕未通过校验，已改用视频音轨")
+    return aligned
 
 
 def overlap_by_segment(source, reference) -> list[float]:

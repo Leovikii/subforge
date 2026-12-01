@@ -20,7 +20,7 @@ const video = ['video', '视频', 'movie', videoTypes];
 const original = ['original', '原文字幕', 'subtitles', subtitleTypes];
 const auxiliary = ['auxiliary', '辅助译本', 'translate', subtitleTypes];
 const chinese = ['chinese', '中文译本', 'closed_caption', subtitleTypes];
-const subtitle = ['subtitle', '字幕', 'subtitles', subtitleTypes];
+const subtitle = ['subtitle', '待更名字幕', 'subtitles', subtitleTypes];
 const materialSpecs = [video, original, auxiliary, chinese];
 const projectsKey = 'subforge.preview.projects.v1';
 const settingsKey = 'subforge.preview.settings.v1';
@@ -132,12 +132,14 @@ function readStorage(key, fallback) {
 createApp({
   setup() {
     const page = ref('projects');
+    const menuOpen = ref(false);
     const projects = ref(readStorage(projectsKey, seedProjects));
     const project = ref(makeProject(makeCards(materialSpecs)));
     const search = ref('');
     const backupInput = ref(null);
     const reviewCards = computed(() => project.value.cards);
-    const renameCards = reactive(makeCards([video, subtitle]).map(card => ({...card, enabled: true})));
+    const renameCards = reactive(makeCards([['video', '源视频', 'movie', videoTypes], subtitle])
+      .map(card => ({...card, enabled: true})));
     const renameAssignments = reactive(new Map());
     const activeCards = computed(() => page.value === 'rename' ? renameCards : reviewCards.value);
     const pageTitle = computed(() => pages[page.value]);
@@ -147,7 +149,6 @@ createApp({
     let toastTimer;
     const timing = computed({get: () => project.value.timing, set: value => {project.value.timing = value;}});
     const sync = ref(false);
-    const renamePreview = ref(false);
     const reviewStage = computed(() => project.value.stage);
     const reviewEpisodes = computed(() => project.value.episodes);
     const cueId = computed({get: () => project.value.cue, set: value => {project.value.cue = value;}});
@@ -384,10 +385,10 @@ createApp({
     ]);
     watch(currentEpisode, () => {reviewFilter.value = 'all';});
 
+    const subtitleChoices = computed(() => activeFiles('subtitle', renameCards).map(file => file.name));
     const renamePairs = computed(() => {
       const videos = activeFiles('video', renameCards).map(file => file.name);
-      const subtitles = activeFiles('subtitle', renameCards).map(file => file.name);
-      const available = new Set(subtitles);
+      const available = new Set(subtitleChoices.value);
       const pairs = new Map();
       for (const name of videos) {
         if (!renameAssignments.has(name)) continue;
@@ -415,6 +416,10 @@ createApp({
         }
       }
       matchUnique(name => stem(name).toLowerCase());
+      matchUnique(name => stem(name).toLowerCase()
+        .replace(/[._ -](source|original|chinese|auxiliary|aux|reference|ref)$/, '')
+        .replace(/[._ -](zh(?:[-_](?:hans|hant|cn|tw))?|chs|cht|jpn|ja|eng|en|kor|ko)(?=$|[._ -])/, '')
+        .replace(/^[ ._-]+|[ ._-]+$/g, '').replace(/[ ._-]+/g, '-'));
       matchUnique(episodeCode);
 
       const rows = videos.map(name => {
@@ -432,21 +437,20 @@ createApp({
     });
     const unpairedSubtitles = computed(() => {
       const allocated = new Set(renamePairs.value.map(row => row.subtitle));
-      return activeFiles('subtitle', renameCards).map(file => file.name).filter(name => !allocated.has(name));
+      return subtitleChoices.value.filter(name => !allocated.has(name));
     });
     const unpairedCount = computed(() => renamePairs.value.filter(row => !row.subtitle).length + unpairedSubtitles.value.length);
     const matchedCount = computed(() => renamePairs.value.filter(row => row.output).length);
 
-    function subtitleChoices(row) {
-      return row.subtitle ? [row.subtitle, ...unpairedSubtitles.value] : unpairedSubtitles.value;
-    }
-
     function chooseRenameSubtitle(row, selected) {
-      if (selected && !subtitleChoices(row).includes(selected)) return;
+      const previous = selected && renamePairs.value.find(pair => pair.subtitle === selected && pair.video !== row.video);
       renameAssignments.set(row.video, selected || '');
+      if (previous) renameAssignments.set(previous.video, row.subtitle);
     }
 
-    watch([renamePairs, sync], () => {renamePreview.value = false;});
+    function pairRenameByOrder() {
+      renamePairs.value.forEach((row, index) => renameAssignments.set(row.video, subtitleChoices.value[index] || ''));
+    }
     const exampleOptions = computed(() => page.value === 'rename'
       ? [{id: 'rename', label: '两集视频与字幕'}]
       : [
@@ -604,8 +608,14 @@ createApp({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function downloadSample(text) {
-      downloadFile('字幕工坊-演示字幕.srt', '1\n00:00:01,000 --> 00:00:03,000\n' + text.trim() + '\n');
+    function downloadRenameSample() {
+      const text = '字幕工坊重命名演示。';
+      const files = renamePairs.value.filter(row => row.output).map(({output: name}) => ({name,
+        content: /\.ass$/i.test(name)
+          ? '[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,' + text + '\n'
+          : '1\n00:00:01,000 --> 00:00:03,000\n' + text + '\n'}));
+      if (files.length === 1) downloadFile(files[0].name, files[0].content);
+      else if (files.length) downloadFile('SubForge-批量重命名.zip', zipFiles(files));
     }
 
     function chineseContent(episode) {
@@ -741,7 +751,7 @@ createApp({
       media: '编辑作品关联'
     })[dialog.type] || '');
 
-    return {page, pageTitle, project, projectRows, search, formatDate, backupInput, restoreProject, backupProject,
+    return {page, pageTitle, menuOpen, project, projectRows, search, formatDate, backupInput, restoreProject, backupProject,
       activeCards, navigate, addFiles, addDropped, removeFile, activeFiles, notice, toast, touch,
       dialog, dialogTitle, exampleOptions, openExamples, loadExample, openSource, sourceFieldLabel, serverOptions,
       findSource, useSource, media, projectName, association, providerOptions, openMedia, searchMedia, isCurrentMedia, selectMedia, mediaUrl,
@@ -750,8 +760,9 @@ createApp({
       visibleCues, confirmableCues, needsAttention, reviewFilter, reviewFilters, reviewLabels, reviewStatus,
       choiceOptions, reviewChoice, reviewText, chooseReview, confirmEpisode,
       episodeOverview, pending, readyEpisodes, goStage, prepareChinese, exportRows, chosenEpisodes,
-      destination, canSaveToVideo, deliverSelected, deliveryMessage, conflictFiles, resolveConflict, downloadSample,
-      sync, renamePairs, renamePreview, matchedCount, unpairedSubtitles, unpairedCount, subtitleChoices, chooseRenameSubtitle, settings, settingsMessage, saveSettings};
+      destination, canSaveToVideo, deliverSelected, deliveryMessage, conflictFiles, resolveConflict,
+      sync, renamePairs, matchedCount, unpairedSubtitles, unpairedCount, subtitleChoices, chooseRenameSubtitle, pairRenameByOrder,
+      downloadRenameSample, settings, settingsMessage, saveSettings};
   }
 }).use(Quasar, {config: {dark: true, brand: {primary: '#f5c2e7', dark: '#181825', 'dark-page': '#1e1e2e'}}})
   .mount('#subforge-preview');

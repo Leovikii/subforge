@@ -9,21 +9,25 @@
 <link rel="stylesheet" href="./vendor/quasar.unimportant.prod.css">
 <link rel="stylesheet" href="./vendor/quasar.important.prod.css">
 <link rel="stylesheet" href="./vendor/fonts.css">
-<link rel="stylesheet" href="./subforge-preview.css?v=review-choices">
-<script type="module" src="./subforge-preview.js?v=review-choices"></script>
+<link rel="stylesheet" href="./subforge-preview.css?v=rename">
+<script type="module" src="./subforge-preview.js?v=rename"></script>
 </head>
 <body class="body--dark">
 <div id="subforge-preview" v-cloak>
   <header class="topbar">
     <div class="frame topbar-inner">
+      <q-btn flat round dense icon="menu" class="menu-toggle" aria-label="切换导航菜单"
+        aria-controls="preview-nav" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen"></q-btn>
       <a class="brand" href="#projects" aria-label="字幕工坊首页"><span class="brand-icon" aria-hidden="true"><q-icon name="subtitles" size="20px"></q-icon></span><span>字幕工坊</span></a>
-      <nav class="global-nav" aria-label="全局导航">
-        <a href="#rename" :aria-current="page === 'rename' ? 'page' : null"><q-icon name="drive_file_rename_outline" size="17px" aria-hidden="true"></q-icon>批量重命名</a>
-        <a href="#settings" :aria-current="page === 'settings' ? 'page' : null"><q-icon name="settings" size="17px" aria-hidden="true"></q-icon>设置</a>
-      </nav>
     </div>
   </header>
 
+  <div class="app-layout">
+    <nav id="preview-nav" class="global-nav" :class="{ 'is-open': menuOpen }" aria-label="全局导航" @keydown.esc="menuOpen = false">
+      <a href="#projects" :aria-current="['projects', 'review'].includes(page) ? 'page' : null" @click="menuOpen = false"><q-icon name="folder_open" size="17px" aria-hidden="true"></q-icon>字幕工程</a>
+      <a href="#rename" :aria-current="page === 'rename' ? 'page' : null" @click="menuOpen = false"><q-icon name="drive_file_rename_outline" size="17px" aria-hidden="true"></q-icon>批量重命名</a>
+      <a href="#settings" :aria-current="page === 'settings' ? 'page' : null" @click="menuOpen = false"><q-icon name="settings" size="17px" aria-hidden="true"></q-icon>设置</a>
+    </nav>
   <main class="frame" :class="{ 'project-index': page === 'projects' }">
     <section v-if="page === 'projects'" aria-labelledby="projects-heading">
       <header class="page-head project-intro">
@@ -179,7 +183,8 @@
             <h2 id="materials-heading">视频与字幕配对</h2>
             <p v-if="matchedCount || unpairedCount" class="muted pair-count" aria-live="polite">可输出 {{ matchedCount }} 组<span v-if="unpairedCount"> · {{ unpairedCount }} 个文件待配对</span></p>
           </div>
-          <q-toggle v-model="sync" dark color="primary" label="同时对轴"></q-toggle>
+          <q-btn flat no-caps color="primary" label="按上传顺序配对" :disable="!renamePairs.length || !subtitleChoices.length"
+            @click="pairRenameByOrder"></q-btn>
         </header>
         <div class="asset-grid" :key="page">
           <q-card v-for="card in activeCards" :key="card.id" flat bordered dark
@@ -204,8 +209,8 @@
                       <q-btn class="relative-position source-button" flat no-caps dense icon="upload_file" label="上传">
                         <q-uploader-add-trigger :aria-label="'上传' + card.label"></q-uploader-add-trigger>
                       </q-btn>
-                      <q-btn class="source-button" flat no-caps dense icon="dns" label="远程" @click="openSource(card, 'remote')"></q-btn>
-                      <q-btn class="source-button" flat no-caps dense icon="folder_open" label="本机路径" @click="openSource(card, 'local')"></q-btn>
+                      <q-btn v-if="page === 'review'" class="source-button" flat no-caps dense icon="dns" label="远程" @click="openSource(card, 'remote')"></q-btn>
+                      <q-btn v-if="page === 'review'" class="source-button" flat no-caps dense icon="folder_open" label="本机路径" @click="openSource(card, 'local')"></q-btn>
                     </div>
                   </template>
                   <template #list>
@@ -239,14 +244,14 @@
                 </td>
                 <td>
                   <div class="pair-file">
-                    <q-select dark outlined dense clearable :model-value="row.subtitle || null" :options="subtitleChoices(row)"
+                    <q-select dark outlined dense clearable :model-value="row.subtitle || null" :options="subtitleChoices"
                       :label="row.subtitle ? '匹配字幕' : '待匹配'" :aria-label="'为 ' + row.video + ' 选择字幕'"
                       @update:model-value="value => chooseRenameSubtitle(row, value)"></q-select>
                     <q-btn v-if="row.subtitle" flat round dense icon="close" :aria-label="'移除字幕 ' + row.subtitle"
                       @click="removeFile(activeCards[1], row.subtitle)"></q-btn>
                   </div>
                   <p v-if="row.problem" class="pair-status">{{ row.problem }}</p>
-                  <p v-else-if="renamePreview && row.output" class="pair-output">输出 {{ row.output }}</p>
+                  <p v-else-if="row.output" class="pair-output">{{ row.output }}</p>
                 </td>
               </tr>
               <tr v-for="name in unpairedSubtitles" :key="'subtitle:' + name">
@@ -259,11 +264,10 @@
           </table>
           <p v-else class="pair-empty muted">添加视频和字幕后查看配对</p>
           <footer class="pair-footer">
-            <span v-if="sync" class="muted">ffsubsync → 重命名</span>
-            <q-btn v-if="renamePreview" unelevated no-caps color="primary" label="下载演示字幕" icon="download"
-              :disable="!matchedCount" @click="downloadSample('字幕工坊重命名演示。')"></q-btn>
-            <q-btn v-else unelevated no-caps color="primary" :disable="!matchedCount"
-              :label="sync ? '预览对轴与重命名' : '预览重命名'" @click="renamePreview = true"></q-btn>
+            <div><q-toggle v-model="sync" dark color="primary" label="同时对轴"></q-toggle>
+              <div class="muted">静态预览使用样例字幕。对轴可在本机测试站执行。</div></div>
+            <q-btn unelevated no-caps color="primary" label="确认并下载" icon="download"
+              :disable="!matchedCount" @click="downloadRenameSample"></q-btn>
           </footer>
         </div>
         <section v-if="page === 'review' && episodeOverview.length" class="episode-overview" aria-labelledby="episodes-heading">
@@ -362,6 +366,7 @@
     </form>
     </template>
   </main>
+  </div>
 
   <q-dialog v-model="dialog.open" dark :aria-label="dialogTitle">
     <q-card dark bordered flat class="dialog-card">

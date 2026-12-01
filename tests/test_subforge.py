@@ -8,11 +8,12 @@ from pathlib import Path
 
 import httpx
 
-from subforge.adapters.media import audio_reference, extract, mounted_file, moviehash, preview_clip, probe, run_tool, stream_options, sync
+from subforge.adapters.media import (UnreliableTiming, audio_reference, extract, mounted_file, moviehash, preview_clip,
+                                     probe, run_tool, stream_options, sync, sync_to_video)
 from subforge.adapters.remote import OpenSubtitles, Provider
 from subforge.core import engine
 from subforge.core.assembly import pair_parts
-from subforge.core.naming import rename_plan, subtitle_search_title, suggested_role
+from subforge.core.naming import change_rename_pair, rename_plan, subtitle_search_title, suggested_role
 from subforge.core.subtitles import read_track, srt_bytes
 from subforge.services import exports
 from subforge.services.workbench import Workbench
@@ -49,11 +50,28 @@ class SubtitleTests(unittest.TestCase):
         bom = codecs.BOM_UTF16_LE + samples("你好").decode().encode("utf-16-le")
         self.assertEqual(read_track(".srt", bom).render(), bom)
 
-    def test_rename_pair_and_root_boundary(self):
-        rows = rename_plan(["Demo.S01E01.zh.ass", "Demo.S01E01.ja.srt", "Unknown.ass"], ["Demo.S01E01.1080p.mkv"])
-        self.assertEqual([row["name"] for row in rows], ["Demo.S01E01.1080p.zh.ass", "Demo.S01E01.1080p.ja.srt", None])
-        self.assertFalse(rows[0]["confirmed"])
-        self.assertTrue(rename_plan(["Demo.S01E01.zh.ass"], ["Demo.S01E01.mkv"])[0]["confirmed"])
+    def test_rename_pairs_and_swap(self):
+        videos = ["Demo.S01E02.1080p.mkv", "Demo.S01E01.mkv"]
+        subtitles = ["Demo.S01E01.srt", "Demo.S01E01.zh.srt", "Other.S01E02.ASS"]
+        rows = rename_plan(videos, subtitles, {})
+        self.assertEqual([row["subtitle"] for row in rows], [subtitles[2], subtitles[0]])
+        self.assertEqual([row["output"] for row in rows], ["Demo.S01E02.1080p.ASS", "Demo.S01E01.srt"])
+        chosen = change_rename_pair(rows, videos[0], subtitles[0])
+        rows = rename_plan(videos, subtitles, chosen)
+        self.assertEqual([row["subtitle"] for row in rows], [subtitles[0], subtitles[2]])
+        chosen.update(change_rename_pair(rows, videos[0], None))
+        self.assertIsNone(rename_plan(videos, subtitles, chosen)[0]["subtitle"])
+
+    def test_rename_leaves_ambiguous_and_conflicting_pairs_unready(self):
+        videos = ["Demo.S01E01.mkv", "demo.S01E01.mp4"]
+        subtitles = ["Release.S01E01.zh.srt", "Release.S01E01.ja.SRT"]
+        self.assertEqual([row["subtitle"] for row in rename_plan(videos[:1], subtitles, {})], [None])
+        self.assertEqual([row["subtitle"] for row in rename_plan(videos, subtitles[:1], {})], [None, None])
+        rows = rename_plan(videos, subtitles, dict(zip(videos, subtitles)))
+        self.assertEqual([row["output"] for row in rows], [None, None])
+        self.assertTrue(all("重复" in row["problem"] for row in rows))
+
+    def test_filename_hints_and_root_boundary(self):
         self.assertEqual(suggested_role("Demo.S01E01.reference.srt", "en"), "r")
         self.assertEqual(subtitle_search_title("The.Matrix.1999.1080p.BluRay.mkv"), ("The Matrix", 1999))
         self.assertEqual(subtitle_search_title("Example_Show.S02.E03.WEB-DL.mkv"), ("Example Show", None))
@@ -337,6 +355,25 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(len(result["times"]), len(starts))
         self.assertEqual([cue.text for cue in read_track(".srt", original.render(times=result["times"])).cues],
                          [cue.text for cue in original.cues])
+        if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+            with tempfile.TemporaryDirectory() as directory:
+                video = Path(directory) / "reference.mkv"
+                subtitle = video.with_suffix(".srt")
+                subtitle.write_bytes(reference.render())
+                run_tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=120x80:d=23:r=2",
+                          "-i", str(subtitle), "-c:v", "mpeg4", "-c:s", "srt", str(video)], 30)
+                aligned = sync_to_video(original, video)
+                self.assertEqual(aligned["times"], result["times"])
+                self.assertEqual(aligned["scale"], 1.0)
+
+    @unittest.skipUnless(shutil.which("ffsubsync"), "ffsubsync 未安装")
+    def test_rename_rejects_large_offset(self):
+        starts = [1400, 3100, 6300, 9400, 10200, 14100, 36100, 48100]
+        original = read_track(".srt", srt_bytes((start, start + 700, "对白") for start in starts))
+        reference = read_track(".srt", srt_bytes((start + 35000, start + 35700, "Dialogue") for start in starts))
+        self.assertEqual(sync(original, reference)["offset"], 35000)
+        with self.assertRaisesRegex(UnreliableTiming, "30 秒"):
+            sync(original, reference, require_confidence=True)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg 未安装")
     def test_real_embedded_track_from_nas_video(self):
@@ -413,6 +450,23 @@ class MediaTests(unittest.TestCase):
             _, plan, _, cues, *_ = app.state(project, episode)
             self.assertEqual(plan["timing"], result)
             self.assertEqual(cues["c1"].start, result["roles"]["c"]["times"]["c1"][0])
+
+            unrelated = root / "unrelated.srt"
+            unrelated.write_bytes(srt_bytes((start, start + 1100, "Unrelated")
+                                            for start in [500, 3300, 7800, 12300, 18800, 30100]))
+            with self.assertRaises(UnreliableTiming):
+                sync(read_track(".srt", data), read_track(".srt", unrelated.read_bytes()), require_confidence=True)
+            mismatched = root / "WrongEmbedded.mkv"
+            run_tool(["ffmpeg", "-v", "error", "-i", str(video), "-i", str(unrelated), "-map", "0:v", "-map", "0:a:1",
+                      "-map", "1:s", "-c", "copy", str(mismatched)], 30)
+            aligned = sync_to_video(read_track(".srt", data), mismatched)
+            self.assertIn("已改用视频音轨", aligned["warnings"][0])
+            self.assertEqual(aligned["offset"], result["roles"]["c"]["offset"])
+
+            silent = root / "Silent.mkv"
+            run_tool(["ffmpeg", "-v", "error", "-i", str(video), "-map", "0:v", "-map", "0:a:0", "-c", "copy", str(silent)], 30)
+            with self.assertRaisesRegex(UnreliableTiming, "缺少可匹配对白"):
+                sync_to_video(read_track(".srt", data), silent)
 
 
 if __name__ == "__main__":

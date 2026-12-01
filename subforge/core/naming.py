@@ -68,49 +68,43 @@ def suggested_role(name: str, original_language: str) -> str:
     return ""
 
 
-def match_video(subtitle: str, stems: dict, episodes: dict) -> tuple[str | None, str, bool]:
-    same_stem = stems.get(paired_stem(subtitle), ())
-    if same_stem:
-        return (same_stem[0], "同名", True) if len(same_stem) == 1 else (None, "同名视频有多个候选", False)
-    matches = episodes.get(episode_code(subtitle), ())
-    if len(matches) == 1:
-        return matches[0], "唯一季集号，需确认版本", False
-    return None, "季集号有多个候选" if matches else "未找到候选视频", False
+def rename_plan(videos, subtitles, chosen: dict[str, str | None]) -> list[dict]:
+    """Pair each video with at most one subtitle, preserving video order."""
+    pairs = {video: chosen[video] for video in videos if video in chosen}
+    available = set(subtitles) - set(pairs.values())
 
+    def groups(names, key):
+        result = defaultdict(list)
+        for name in names:
+            if value := key(name):
+                result[value].append(name)
+        return result
 
-def rename_plan(subtitles: list[str], videos: list[str], chosen: dict[int, str] | None = None) -> list[dict]:
-    videos = list(dict.fromkeys(basename(name) for name in videos if Path(name).suffix.lower() in VIDEO))
-    stems, episodes = defaultdict(list), defaultdict(list)
-    for name in videos:
-        stems[paired_stem(name)].append(name)
-        if code := episode_code(name):
-            episodes[code].append(name)
-    valid = set(videos)
+    for key in (lambda name: Path(name).stem.casefold(), paired_stem, episode_code):
+        video_groups = groups((video for video in videos if video not in pairs), key)
+        subtitle_groups = groups(available, key)
+        for value, candidates in video_groups.items():
+            matches = subtitle_groups.get(value, ())
+            if len(candidates) == len(matches) == 1:
+                pairs[candidates[0]] = matches[0]
+                available.remove(matches[0])
+
     rows = []
-    for index, name in enumerate(subtitles):
-        name = basename(name)
-        video, reason, confirmed = match_video(name, stems, episodes)
-        if chosen and index in chosen:
-            video = basename(chosen[index])
-            if video in valid:
-                reason, confirmed = "手动指定", True
-            else:
-                video, reason, confirmed = None, "先前指定的视频已移出列表", False
-        rows.append({"id": index, "subtitle": name, "video": video, "name": None,
-                     "reason": reason, "confirmed": confirmed})
-    counts = Counter(row["video"] for row in rows if row["video"])
+    for video in videos:
+        subtitle = pairs.get(video)
+        output = Path(video).stem + Path(subtitle).suffix if subtitle else None
+        rows.append({"video": video, "subtitle": subtitle, "output": output, "problem": "" if output else "待配对"})
+    duplicates = Counter(row["output"].casefold() for row in rows if row["output"])
     for row in rows:
-        if not row["video"]:
-            continue
-        path = Path(row["subtitle"])
-        suffix = ""
-        if counts[row["video"]] > 1:
-            match = LANG.search(path.stem)
-            suffix = f".{match[1].lower().replace('_', '-')}" if match else ""
-        row["name"] = Path(row["video"]).stem + suffix + path.suffix.lower()
-    duplicates = Counter(row["name"].casefold() for row in rows if row["name"])
-    for row in rows:
-        if row["name"] and (duplicates[row["name"].casefold()] > 1 or
-                            (counts[row["video"]] > 1 and not LANG.search(Path(row["subtitle"]).stem))):
-            row.update(name=None, reason="请为同集字幕指定不同目标文件名")
+        if row["output"] and duplicates[row["output"].casefold()] > 1:
+            row.update(output=None, problem="目标文件名重复，请分批处理")
     return rows
+
+
+def change_rename_pair(rows, video: str, subtitle: str | None) -> dict[str, str | None]:
+    previous = next(row["subtitle"] for row in rows if row["video"] == video)
+    assigned = next((row["video"] for row in rows if subtitle and row["subtitle"] == subtitle), None)
+    updates = {video: subtitle}
+    if assigned and assigned != video:
+        updates[assigned] = previous
+    return updates

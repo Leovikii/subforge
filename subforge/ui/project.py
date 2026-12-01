@@ -16,7 +16,7 @@ from ..core.naming import VIDEO, episode_code, subtitle_search_title
 from ..core.subtitles import FORMATS
 from ..storage.project import ROLES
 from ..services import exports
-from .common import action, nas_dialog, shell
+from .common import action, nas_dialog, page_heading
 from .delivery import delivery_panel
 from .materials import ENCODINGS, LANGUAGES, infer, material_inputs
 from .review import review_panel
@@ -30,10 +30,10 @@ async def project_page(workbench, identifier: str, *, stage: str, episode: int |
         settings = await asyncio.to_thread(project.settings)
         workspace = await asyncio.to_thread(project.workspace)
     except (ValueError, OSError) as error:
-        shell("字幕工程")
+        page_heading("字幕工程")
         ui.label(str(error)).classes("problem")
         return
-    heading = shell(settings["title"], back=True)
+    heading = page_heading(settings["title"], back=True)
     with ui.row().classes("w-full justify-end"):
         ui.button("下载工程备份", icon="inventory_2", on_click=lambda: backup()).props("flat")
     notices = ui.label().classes("muted whitespace-pre-wrap")

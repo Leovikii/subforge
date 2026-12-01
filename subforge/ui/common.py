@@ -4,6 +4,7 @@ import asyncio
 import functools
 import sqlite3
 from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 
 import httpx
 from nicegui import ui
@@ -15,11 +16,19 @@ THEME = """
 body.body--dark { background: #1e1e2e; color: #cdd6f4; font-family: Inter, 'Noto Sans CJK SC', system-ui, sans-serif; }
 .q-card, .sf-material { background: #181825; box-shadow: none !important; border: 1px solid #313244; border-radius: 13px; }
 .q-header { background: #181825 !important; border-bottom: 1px solid #313244; }
+.sf-sidebar { background: #181825 !important; }
+.sf-nav-link { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; color: #a6adc8; text-decoration: none; }
+.sf-nav-link:hover, .sf-nav-link[aria-current] { background: #30263a; color: #f5c2e7; }
+.nicegui-sub-pages { display: flex; flex-direction: column; gap: 16px; width: 100%; }
 .nicegui-content { width: min(1280px, 100%); margin-inline: auto; padding: 32px 24px 54px; }
 .problem { color: #fab387; }
 .muted { color: #a6adc8; }
 .q-btn.bg-primary, .q-btn.bg-primary .q-btn__content { color: #11111b !important; }
 .sf-assets, .sf-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.sf-rename-table { table-layout: fixed; min-width: 420px; }
+.sf-rename-table th, .sf-rename-table td { padding: 8px; text-align: left; vertical-align: top; }
+.sf-rename-table td { border-top: 1px solid #313244; }
+.sf-rename-table th:first-child { width: 42%; }
 .sf-review { grid-template-columns: minmax(0, 2.4fr) minmax(240px, 1fr); }
 .sf-subtitle { background:#11111b; border:1px solid #313244; padding:16px 10px; border-radius:8px; text-align:center; }
 .sf-grid { --ag-background-color:#181825; --ag-header-background-color:#252538; --ag-border-color:#313244; --ag-foreground-color:#cdd6f4; --ag-row-hover-color:#30263a; --ag-selected-row-background-color:#3a2c40; }
@@ -35,17 +44,50 @@ body.body--dark { background: #1e1e2e; color: #cdd6f4; font-family: Inter, 'Noto
 """
 
 
-def shell(title: str, *, back=False):
+def navigation():
     ui.dark_mode(True)
     ui.colors(primary="#f5c2e7", secondary="#a6e3a1", accent="#fab387", dark="#181825", dark_page="#1e1e2e")
     ui.add_css(THEME)
-    with ui.header().classes("items-center justify-between px-5 py-3"):
+    with ui.header().classes("items-center gap-2 px-4 py-2"):
+        toggle = ui.button(icon="menu", on_click=lambda: drawer.toggle()).props('flat round aria-label="切换导航菜单"')
         with ui.link(target="/").classes("flex items-center gap-2 text-lg font-semibold text-white no-underline"):
             ui.icon("subtitles").classes("text-primary")
             ui.label("字幕工坊")
-        with ui.row().classes("gap-5"):
-            ui.link("批量重命名", "/tools").classes("muted no-underline")
-            ui.link("设置", "/settings").classes("muted no-underline")
+    drawer = ui.left_drawer(bordered=True).props("width=208 breakpoint=900").classes("sf-sidebar")
+    toggle.props(f"aria-controls={drawer.html_id}")
+    links = {}
+    with drawer, ui.element("nav").props('aria-label="全局导航"').classes("flex flex-col gap-1 p-3"):
+        for path, label, icon in (("/", "字幕工程", "folder_open"), ("/tools", "批量重命名", "drive_file_rename_outline"),
+                                  ("/settings", "设置", "settings")):
+            with ui.link(target=path).classes("sf-nav-link") as link:
+                ui.icon(icon).props('aria-hidden="true"')
+                ui.label(label)
+            links[path] = link
+
+    router = ui.context.client.sub_pages_router
+
+    def highlight(location):
+        path = urlsplit(location).path.rstrip("/") or "/"
+        current = "/" if path.startswith("/project/") else path
+        for destination, link in links.items():
+            if current == destination:
+                link.props("aria-current=page")
+            else:
+                link.props(remove="aria-current")
+
+    def on_path_changed(location):
+        highlight(location)
+        drawer.client.run_javascript(f'if (matchMedia("(max-width: 900px)").matches) getElement({drawer.id})?.hide()')
+
+    def on_drawer_changed(event):
+        toggle.props(f'aria-expanded={str(bool(event.value)).lower()}')
+
+    drawer.on_value_change(on_drawer_changed)
+    highlight(router.current_path)
+    router.on_path_changed(on_path_changed)
+
+
+def page_heading(title: str, *, back=False):
     if back:
         ui.link("← 返回项目", "/").classes("muted no-underline")
     with ui.element("h1").classes("m-0 text-3xl sm:text-4xl font-bold"):
