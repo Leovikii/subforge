@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>字幕工坊 · 前端预览</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./vendor/quasar.unimportant.prod.css">
+<link rel="stylesheet" href="./vendor/quasar.important.prod.css">
+<link rel="stylesheet" href="./vendor/fonts.css">
+<link rel="stylesheet" href="./subforge-preview.css?v=review-choices">
+<script type="module" src="./subforge-preview.js?v=review-choices"></script>
+</head>
+<body class="body--dark">
+<div id="subforge-preview" v-cloak>
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <a class="brand" href="#projects" aria-label="字幕工坊首页"><span class="brand-icon" aria-hidden="true"><q-icon name="subtitles" size="20px"></q-icon></span><span>字幕工坊</span></a>
+      <nav class="global-nav" aria-label="全局导航">
+        <a href="#rename" :aria-current="page === 'rename' ? 'page' : null"><q-icon name="drive_file_rename_outline" size="17px" aria-hidden="true"></q-icon>批量重命名</a>
+        <a href="#settings" :aria-current="page === 'settings' ? 'page' : null"><q-icon name="settings" size="17px" aria-hidden="true"></q-icon>设置</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="frame" :class="{ 'project-index': page === 'projects' }">
+    <section v-if="page === 'projects'" aria-labelledby="projects-heading">
+      <header class="page-head project-intro">
+        <div><h1 id="projects-heading">字幕工程</h1><p class="muted">打开已有工程继续审阅，或导入素材开始新的校对。</p></div>
+        <q-btn unelevated no-caps color="primary" icon="add" label="新建校对" href="#new" class="new-button"></q-btn>
+      </header>
+      <div class="projects-toolbar">
+        <q-input v-model="search" outlined dark dense clearable label="搜索工程" @clear="search = ''" class="project-search">
+          <template #prepend><q-icon name="search" size="19px"></q-icon></template>
+        </q-input>
+        <q-btn flat dense no-caps label="恢复备份" icon="restore" @click="backupInput.click()"
+          title="选择本预览生成的 JSON 备份"></q-btn>
+        <input ref="backupInput" type="file" accept=".json,application/json" hidden @change="restoreProject">
+      </div>
+      <div class="project-list" aria-label="工程列表">
+        <div class="project-list-heading" aria-hidden="true"><span>工程</span><span>审阅进度</span><span>状态</span><span>最近更新</span><span></span></div>
+        <a v-for="row in projectRows" :key="row.id" :href="'#project/' + row.id" class="project-row">
+          <div class="project-identity">
+            <span class="project-glyph" :class="'glyph-' + row.status[0]" aria-hidden="true"><q-icon name="subtitles" size="22px"></q-icon></span>
+            <div><strong>{{ row.title }}</strong><span class="muted">{{ [row.language, row.total + ' 集'].filter(Boolean).join(' · ') }}</span></div>
+          </div>
+          <div class="project-progress"><span>{{ row.count }} / {{ row.total }} 集</span>
+            <q-linear-progress rounded :value="row.total ? row.count / row.total : 0" color="primary" track-color="grey-9"
+              :aria-label="row.title + '审阅进度'"></q-linear-progress>
+          </div>
+          <span class="project-status" :class="'status-' + row.status[0]"><span></span>{{ row.status[1] }}</span>
+          <time class="project-date" :datetime="new Date(row.updated).toISOString()">{{ formatDate(row.updated) }}</time>
+          <q-icon name="chevron_right" size="21px" class="project-chevron" aria-hidden="true"></q-icon>
+        </a>
+        <div v-if="!projectRows.length" class="project-empty"><q-icon :name="search ? 'search_off' : 'folder_open'" size="34px"></q-icon>
+          <h2>{{ search ? '没有匹配的工程' : '还没有字幕工程' }}</h2>
+          <q-btn v-if="search" flat no-caps color="primary" label="清除搜索" @click="search = ''"></q-btn>
+        </div>
+      </div>
+      <p class="preview-footnote"><q-icon name="info_outline" size="15px" aria-hidden="true"></q-icon>前端预览 · 样例工程可直接试用，改动保存在此浏览器</p>
+    </section>
+
+    <template v-else>
+    <a v-if="page === 'review'" href="#projects" class="back-link"><q-icon name="arrow_back" size="17px" aria-hidden="true"></q-icon>返回项目</a>
+    <header class="page-head">
+      <h1>{{ page === 'review' ? projectName || pageTitle : pageTitle }}</h1>
+      <div class="header-actions">
+        <q-btn v-if="page === 'rename' || (page === 'review' && !project.id)" outline no-caps color="primary" label="载入样例" icon="science"
+          @click="openExamples"></q-btn>
+        <q-btn v-if="page === 'review' && project.id" flat no-caps color="primary" label="下载预览备份" icon="inventory_2" @click="backupProject"></q-btn>
+      </div>
+    </header>
+
+    <nav v-if="page === 'review'" class="review-navigation" aria-label="校对流程">
+      <q-tabs :model-value="reviewStage" @update:model-value="goStage" dense no-caps align="left" active-color="primary" indicator-color="primary">
+        <q-tab name="materials" label="素材"></q-tab>
+        <q-tab name="review" label="审阅" :disable="!reviewEpisodes.length"></q-tab>
+        <q-tab v-if="readyEpisodes.length" name="export" label="导出"></q-tab>
+      </q-tabs>
+      <span v-if="cueTotal" class="muted">{{ pending ? '处理中' : '已审 ' + reviewedTotal + ' / ' + cueTotal + ' 条' }}</span>
+    </nav>
+
+    <section v-if="page === 'review' && reviewStage === 'review' && pending" class="project-empty queue-panel" aria-labelledby="queue-heading">
+      <q-spinner color="primary" size="34px"></q-spinner>
+      <h2 id="queue-heading">正在准备审阅样例</h2>
+      <p class="muted">可返回项目列表，预览队列会继续运行。</p>
+    </section>
+    <section v-else-if="page === 'review' && reviewStage === 'review' && currentEpisode" class="review-workspace" aria-labelledby="review-heading">
+      <div class="review-bar">
+        <div><h2 id="review-heading">字幕审阅</h2><p class="muted" aria-live="polite">已确认 {{ reviewedEpisode }} / {{ currentEpisode.cues.length }} 条<span v-if="needsAttention" class="attention-label"> · {{ needsAttention }} 条需处理</span></p></div>
+        <div class="review-actions">
+          <q-select :model-value="currentEpisode.name" :options="reviewEpisodes.map(episode => episode.name)" @update:model-value="selectEpisode"
+            dark outlined dense label="片集" class="episode-picker"></q-select>
+          <q-btn unelevated no-caps color="primary" :label="'确认本集（' + confirmableCues.length + ' 条）'"
+            :disable="!confirmableCues.length" @click="confirmEpisode"></q-btn>
+        </div>
+      </div>
+      <div class="review-grid">
+        <q-card flat bordered dark class="review-card">
+          <div class="review-filter">
+            <q-select v-model="reviewFilter" :options="reviewFilters" emit-value map-options dark outlined dense label="状态筛选"></q-select>
+          </div>
+          <div class="review-table">
+            <table aria-label="字幕逐条对照">
+              <thead><tr><th scope="col">时间码</th><th v-if="currentEpisode.hasOriginal" scope="col">原文</th>
+                <th v-if="currentEpisode.hasChinese" scope="col">现有中文</th><th scope="col">建议</th><th scope="col">状态</th></tr></thead>
+              <tbody>
+                <tr v-for="cue in visibleCues" :key="cue.id" :class="{ 'is-selected': selectedCue && selectedCue.id === cue.id }" @click="cueId = cue.id">
+                  <td><button type="button" class="cue-time" @click.stop="cueId = cue.id"
+                    :aria-pressed="selectedCue && selectedCue.id === cue.id">{{ cue.start }}<br>{{ cue.end }}</button></td>
+                  <td v-if="currentEpisode.hasOriginal">{{ cue.original }}</td>
+                  <td v-if="currentEpisode.hasChinese">{{ cue.current }}</td>
+                  <td>{{ cue.suggestion === null ? '建议保留' : cue.suggestion?.trim() || '暂无建议' }}</td>
+                  <td><span :class="'review-status-' + reviewStatus(cue)">{{ reviewLabels[reviewStatus(cue)] }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="!visibleCues.length" class="review-empty muted">没有符合此筛选的条目。</p>
+        </q-card>
+        <q-card v-if="selectedCue" flat bordered dark class="review-card review-editor">
+          <h2>当前字幕</h2>
+          <q-select :model-value="reviewChoice(selectedCue)" :options="choiceOptions" emit-value map-options dark outlined dense
+            label="处理方式" @update:model-value="chooseReview"></q-select>
+          <q-input v-if="reviewChoice(selectedCue) === 'manual'" :model-value="selectedCue.manualText ?? selectedCue.text"
+            @update:model-value="editCue" dark outlined dense label="最终字幕" type="textarea" rows="2"></q-input>
+          <p v-if="reviewStatus(selectedCue) === 'blocked'" class="attention-label review-issue">{{ selectedCue.blockingReason
+            || (reviewChoice(selectedCue) === 'manual' ? '请填写最终字幕。' : '暂无可用建议，请选择其他处理方式。') }}</p>
+          <section class="bilingual-preview" aria-label="字幕预览">
+            <div class="bilingual-preview-head"><h2>字幕预览</h2><span>{{ selectedCue.start }} – {{ selectedCue.end }}</span></div>
+            <div class="subtitle-frame">
+              <span class="preview-chinese">{{ reviewText(selectedCue) || '待确认中文' }}</span>
+              <span v-if="selectedCue.original" class="preview-original">{{ selectedCue.original }}</span>
+            </div>
+          </section>
+        </q-card>
+      </div>
+      <div v-if="!currentEpisode.hasOriginal" class="review-readiness">
+        <span>当前片集缺少原文字幕，可补充素材或选择中文成品。</span>
+        <q-btn outline no-caps color="primary" :disable="!episodeReady || currentEpisode.chineseOnly"
+          :label="currentEpisode.chineseOnly ? '中文成品已就绪' : '仅导出中文'" @click="prepareChinese"></q-btn>
+      </div>
+    </section>
+
+    <section v-else-if="page === 'review' && reviewStage === 'export' && readyEpisodes.length" class="export-workspace" aria-labelledby="export-heading">
+      <q-card flat bordered dark class="review-card ready-card">
+        <header class="ready-heading"><div><h2 id="export-heading">字幕导出</h2><p class="muted">{{ exportRows.length }} 集成品样例已就绪</p></div>
+          <q-btn flat no-caps color="primary" label="返回审阅" @click="goStage('review')"></q-btn></header>
+        <label v-for="row in exportRows" :key="row.episode.name" class="ready-row">
+          <q-checkbox v-model="chosenEpisodes" :val="row.episode.name" color="primary" dark dense
+            :aria-label="'选择 ' + row.episode.name"></q-checkbox>
+          <span><strong>{{ row.episode.name }}</strong><span class="ready-filename mono">{{ row.name }}</span></span>
+          <span class="project-status status-ready"><span></span>{{ row.episode.hasOriginal ? '双语 ASS' : '中文 SRT' }}</span>
+        </label>
+      </q-card>
+      <q-card flat bordered dark class="review-card delivery-card">
+        <h2>交付方式</h2>
+        <q-radio v-model="destination" val="video" label="保存到视频目录（模拟）" :disable="!canSaveToVideo" color="primary" dark></q-radio>
+        <q-radio v-model="destination" val="browser" label="浏览器下载" color="primary" dark></q-radio>
+        <p v-if="!canSaveToVideo" class="muted">当前选择无可写的源视频目录。</p>
+        <q-btn unelevated no-caps color="primary" :icon="destination === 'video' ? 'save' : 'download'"
+          :label="destination === 'video' ? '模拟保存' : chosenEpisodes.length > 1 ? '下载 ZIP' : '下载字幕'"
+          :disable="!chosenEpisodes.length" @click="deliverSelected"></q-btn>
+        <p v-if="deliveryMessage" class="muted" role="status">{{ deliveryMessage }}</p>
+        <div v-if="conflictFiles.length" class="conflict-actions">
+          <p v-for="file in conflictFiles" :key="file.name" class="mono">{{ file.name }}</p>
+          <q-btn outline dense no-caps color="primary" label="模拟替换同名文件" @click="resolveConflict(true)"></q-btn>
+          <q-btn flat dense no-caps color="primary" label="下载冲突成品" @click="resolveConflict(false)"></q-btn>
+        </div>
+      </q-card>
+    </section>
+
+    <div v-else-if="page !== 'settings'" class="workspace" :class="{ 'rename-workspace': page === 'rename' }">
+      <section class="asset-section" :class="{ 'rename-board': page === 'rename' }" aria-labelledby="materials-heading">
+        <h2 v-if="page === 'review'" id="materials-heading" class="section-title">素材</h2>
+        <header v-else class="pair-toolbar">
+          <div>
+            <h2 id="materials-heading">视频与字幕配对</h2>
+            <p v-if="matchedCount || unpairedCount" class="muted pair-count" aria-live="polite">可输出 {{ matchedCount }} 组<span v-if="unpairedCount"> · {{ unpairedCount }} 个文件待配对</span></p>
+          </div>
+          <q-toggle v-model="sync" dark color="primary" label="同时对轴"></q-toggle>
+        </header>
+        <div class="asset-grid" :key="page">
+          <q-card v-for="card in activeCards" :key="card.id" flat bordered dark
+            class="asset-card" :class="{ 'is-open': card.enabled }">
+            <q-card-section class="asset-heading">
+              <q-checkbox v-if="page === 'review'" v-model="card.enabled" :label="card.label" color="primary" dark dense
+                :aria-controls="'input-' + card.id" :aria-expanded="card.enabled"></q-checkbox>
+              <h3 v-else class="pair-column-title">{{ card.label }}</h3>
+              <span v-if="card.files.length" class="asset-count">{{ card.files.length }} 个</span>
+              <q-icon v-else :name="card.icon" class="category-icon" size="20px" aria-hidden="true"></q-icon>
+            </q-card-section>
+            <div v-if="card.enabled" :id="'input-' + card.id">
+              <q-separator dark></q-separator>
+              <q-card-section class="asset-body">
+                <div class="upload-frame" @dragenter.capture.prevent.stop @dragover.capture.prevent.stop
+                  @drop.capture.prevent.stop="addDropped(card, $event)">
+                <q-uploader class="asset-uploader" flat dark multiple no-thumbnails :accept="card.accept"
+                  @added="files => addFiles(card, files.map(file => file.name), '上传')"
+                  @rejected="notice('请选择受支持的文件格式')">
+                  <template #header="scope">
+                    <div class="source-actions">
+                      <q-btn class="relative-position source-button" flat no-caps dense icon="upload_file" label="上传">
+                        <q-uploader-add-trigger :aria-label="'上传' + card.label"></q-uploader-add-trigger>
+                      </q-btn>
+                      <q-btn class="source-button" flat no-caps dense icon="dns" label="远程" @click="openSource(card, 'remote')"></q-btn>
+                      <q-btn class="source-button" flat no-caps dense icon="folder_open" label="本机路径" @click="openSource(card, 'local')"></q-btn>
+                    </div>
+                  </template>
+                  <template #list>
+                    <div class="dropzone"><q-icon name="cloud_upload" size="19px"></q-icon><span>拖入{{ card.id === 'video' ? '视频' : '字幕' }}</span></div>
+                  </template>
+                </q-uploader>
+                </div>
+                <div v-if="card.id === 'chinese'" class="format-note">简繁均可</div>
+                <q-list v-if="page === 'review' && card.files.length" dense separator class="files">
+                  <q-item v-for="file in card.files" :key="file.name" class="file">
+                    <q-item-section><q-item-label>{{ file.name }}</q-item-label><q-item-label caption>{{ file.from }}</q-item-label></q-item-section>
+                    <q-item-section side>
+                      <q-btn flat round dense icon="close" :aria-label="'移除 ' + file.name" @click="removeFile(card, file.name)"></q-btn>
+                    </q-item-section>
+                  </q-item>
+                </q-list>
+              </q-card-section>
+            </div>
+          </q-card>
+        </div>
+        <div v-if="page === 'rename'" class="pair-matrix">
+          <table v-if="renamePairs.length || unpairedSubtitles.length" aria-label="视频与字幕配对结果">
+            <thead class="pair-visually-hidden"><tr><th scope="col">视频</th><th scope="col">字幕</th></tr></thead>
+            <tbody>
+              <tr v-for="row in renamePairs" :key="'video:' + row.video">
+                <td>
+                  <div class="pair-file">
+                    <span>{{ row.video }}</span>
+                    <q-btn flat round dense icon="close" :aria-label="'移除视频 ' + row.video" @click="removeFile(activeCards[0], row.video)"></q-btn>
+                  </div>
+                </td>
+                <td>
+                  <div class="pair-file">
+                    <q-select dark outlined dense clearable :model-value="row.subtitle || null" :options="subtitleChoices(row)"
+                      :label="row.subtitle ? '匹配字幕' : '待匹配'" :aria-label="'为 ' + row.video + ' 选择字幕'"
+                      @update:model-value="value => chooseRenameSubtitle(row, value)"></q-select>
+                    <q-btn v-if="row.subtitle" flat round dense icon="close" :aria-label="'移除字幕 ' + row.subtitle"
+                      @click="removeFile(activeCards[1], row.subtitle)"></q-btn>
+                  </div>
+                  <p v-if="row.problem" class="pair-status">{{ row.problem }}</p>
+                  <p v-else-if="renamePreview && row.output" class="pair-output">输出 {{ row.output }}</p>
+                </td>
+              </tr>
+              <tr v-for="name in unpairedSubtitles" :key="'subtitle:' + name">
+                <td class="muted">待匹配视频</td>
+                <td><div class="pair-file"><span>{{ name }}</span>
+                  <q-btn flat round dense icon="close" :aria-label="'移除字幕 ' + name" @click="removeFile(activeCards[1], name)"></q-btn>
+                </div></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="pair-empty muted">添加视频和字幕后查看配对</p>
+          <footer class="pair-footer">
+            <span v-if="sync" class="muted">ffsubsync → 重命名</span>
+            <q-btn v-if="renamePreview" unelevated no-caps color="primary" label="下载演示字幕" icon="download"
+              :disable="!matchedCount" @click="downloadSample('字幕工坊重命名演示。')"></q-btn>
+            <q-btn v-else unelevated no-caps color="primary" :disable="!matchedCount"
+              :label="sync ? '预览对轴与重命名' : '预览重命名'" @click="renamePreview = true"></q-btn>
+          </footer>
+        </div>
+        <section v-if="page === 'review' && episodeOverview.length" class="episode-overview" aria-labelledby="episodes-heading">
+          <h2 id="episodes-heading">片集与配对</h2>
+          <div v-for="episode in episodeOverview" :key="episode.name" class="episode-summary">
+            <div><strong>{{ episode.name }}</strong><span class="muted">{{ episode.actionable ? episode.files.length + ' 项素材' : '缺少字幕' }}</span></div>
+            <ul><li v-for="file in episode.files" :key="file.role + file.name"><span>{{ file.role }}</span>{{ file.name }}</li></ul>
+          </div>
+        </section>
+      </section>
+
+      <aside v-if="page === 'review'" class="side-panel" aria-label="项目与处理">
+        <q-card flat bordered dark class="summary-card">
+          <q-card-section>
+            <h2>项目识别</h2>
+            <div v-if="project.id" class="identity-fields">
+              <q-input :model-value="project.title" @update:model-value="value => {project.title = value; touch()}"
+                :placeholder="projectName" stack-label dark outlined dense label="工程名称"></q-input>
+              <q-select v-model="project.language" :display-value="media.language || '待识别'" dark outlined dense label="原语"
+                :options="['日语', '英语', '韩语', '中文', '法语', '其他']"></q-select>
+            </div>
+            <dl class="facts">
+              <div v-if="!project.id"><dt>建议名称</dt><dd>{{ projectName || '—' }}</dd></div>
+              <div><dt>关联作品</dt>
+                <dd v-if="association"><a class="mono" :href="mediaUrl(association)" target="_blank" rel="noopener noreferrer"
+                  :aria-label="'打开 ' + association.provider + ' 条目 ' + association.id + '（新标签页）'">
+                  {{ association.provider }} {{ association.id }} <q-icon name="open_in_new" size="13px" aria-hidden="true"></q-icon>
+                </a></dd>
+                <dd v-else>{{ projectName ? '未匹配' : '—' }}</dd>
+              </div>
+            </dl>
+            <q-btn outline dense no-caps color="primary" label="编辑关联" icon="edit"
+              :disable="!projectName || !providerOptions.length" @click="openMedia"></q-btn>
+          </q-card-section>
+        </q-card>
+        <q-card flat bordered dark class="summary-card">
+          <q-card-section>
+            <h2>处理</h2>
+            <div class="processing-details">
+              <div class="fact-row"><span>默认输出</span><strong>双语 ASS</strong></div>
+              <p class="export-detail">上行 · 大陆简体中文<br>下行 · 原文</p>
+              <p v-if="reviewMode && !hasOriginal" class="export-note">缺少原文字幕，可先导出中文。</p>
+              <div v-if="reviewMode && hasReviewVideo" class="timing-field">
+                <q-select v-model="timing" dark outlined dense label="时间参照" :options="timingOptions"></q-select>
+              </div>
+            </div>
+            <q-btn class="full-width" unelevated no-caps color="primary" :disable="!reviewMode"
+              :label="reviewMode || '开始校对'" @click="openReview"></q-btn>
+            <p v-if="!reviewMode" class="action-note">添加字幕后可开始处理</p>
+          </q-card-section>
+        </q-card>
+      </aside>
+
+    </div>
+    <form v-else class="settings" @submit.prevent="saveSettings" autocomplete="off">
+      <section class="settings-grid">
+        <q-card flat bordered dark class="settings-card">
+          <q-card-section class="settings-fields">
+            <h2>模型 API</h2>
+            <q-input v-model="settings.endpoint" dark outlined dense label="API 地址" placeholder="https://api.deepseek.com"></q-input>
+            <q-input v-model="settings.model" dark outlined dense label="模型"></q-input>
+            <q-input v-model="settings.apiKey" dark outlined dense label="API 密钥" type="password" autocomplete="new-password"></q-input>
+            <div class="two-fields">
+              <q-input v-model.number="settings.workers" dark outlined dense label="并发数" type="number" min="1"></q-input>
+              <q-input v-model.number="settings.rate" dark outlined dense label="每分钟请求数" type="number" min="1"></q-input>
+            </div>
+          </q-card-section>
+        </q-card>
+        <q-card flat bordered dark class="settings-card">
+          <q-card-section class="settings-fields">
+            <h2>字幕与媒体检索</h2>
+            <q-input v-model="settings.opensubtitles" dark outlined dense label="OpenSubtitles API 密钥" type="password" autocomplete="new-password"></q-input>
+            <q-toggle v-model="settings.bangumi" dark color="primary" label="Bangumi · 日语"></q-toggle>
+            <q-toggle v-model="settings.imdb" dark color="primary" label="IMDb · 其他语种"></q-toggle>
+          </q-card-section>
+        </q-card>
+        <q-card flat bordered dark class="settings-card">
+          <q-card-section class="settings-fields">
+            <h2>远程服务器</h2>
+            <div class="two-fields">
+              <q-input v-model="settings.serverName" dark outlined dense label="显示名称"></q-input>
+              <q-select v-model="settings.protocol" dark outlined dense label="协议" :options="['SMB','NFS','WebDAV']"></q-select>
+            </div>
+            <q-input v-model="settings.serverAddress" dark outlined dense label="地址或挂载路径"></q-input>
+          </q-card-section>
+        </q-card>
+        <q-card flat bordered dark class="settings-card">
+          <q-card-section class="settings-fields">
+            <h2>重命名</h2>
+            <q-toggle v-model="settings.defaultSync" dark color="primary" label="默认同时对轴"></q-toggle>
+          </q-card-section>
+        </q-card>
+      </section>
+      <div class="settings-footer"><q-btn unelevated no-caps color="primary" type="submit" label="保存设置"></q-btn>
+        <span class="muted" role="status">{{ settingsMessage }}</span></div>
+    </form>
+    </template>
+  </main>
+
+  <q-dialog v-model="dialog.open" dark :aria-label="dialogTitle">
+    <q-card dark bordered flat class="dialog-card">
+      <q-card-section class="dialog-heading"><h2>{{ dialogTitle }}</h2>
+        <q-btn flat round dense icon="close" aria-label="关闭" v-close-popup></q-btn>
+      </q-card-section>
+      <q-separator dark></q-separator>
+      <q-card-section v-if="dialog.type === 'examples'" class="dialog-body">
+        <q-list bordered separator class="example-list">
+          <q-item v-for="example in exampleOptions" :key="example.id" clickable v-ripple @click="loadExample(example.id)">
+            <q-item-section>{{ example.label }}</q-item-section><q-item-section side><q-icon name="chevron_right"></q-icon></q-item-section>
+          </q-item>
+        </q-list>
+      </q-card-section>
+      <q-card-section v-else-if="dialog.type === 'source'" class="dialog-body">
+        <q-tabs v-if="dialog.method === 'remote' && dialog.card.id !== 'video' && page === 'review'" v-model="dialog.remoteKind" dense no-caps
+          align="left" active-color="primary" indicator-color="primary">
+          <q-tab name="server" label="远程服务器"></q-tab>
+          <q-tab name="subtitles" label="OpenSubtitles"></q-tab>
+        </q-tabs>
+        <q-select v-if="dialog.method === 'remote' && dialog.remoteKind === 'server'" v-model="dialog.server"
+          dark outlined dense label="服务器" :options="serverOptions"></q-select>
+        <q-input v-model="dialog.path" dark outlined dense :label="sourceFieldLabel"
+          :placeholder="dialog.remoteKind === 'subtitles' ? '作品名称或视频文件名' : '/media/作品'"
+          @keyup.enter="findSource"></q-input>
+        <q-btn outline no-caps color="primary" label="查看样例结果" icon="search" @click="findSource"></q-btn>
+        <q-list v-if="dialog.results.length" bordered separator class="example-list">
+          <q-item v-for="name in dialog.results" :key="name" clickable v-ripple @click="useSource(name)">
+            <q-item-section>{{ name }}</q-item-section><q-item-section side><q-icon name="add"></q-icon></q-item-section>
+          </q-item>
+        </q-list>
+      </q-card-section>
+      <q-card-section v-else-if="dialog.type === 'media'" class="dialog-body">
+        <div class="two-fields">
+          <q-select v-model="dialog.provider" dark outlined dense label="来源" :options="providerOptions"></q-select>
+          <q-input v-model="dialog.query" dark outlined dense label="名称或编号" @keyup.enter="searchMedia"></q-input>
+        </div>
+        <q-btn outline no-caps color="primary" label="查找作品" icon="search" @click="searchMedia"></q-btn>
+        <q-list v-if="dialog.candidates.length" bordered separator class="example-list">
+          <q-item v-for="entry in dialog.candidates" :key="entry.id">
+            <q-item-section><q-item-label>{{ entry.title || '手动输入编号' }}</q-item-label><q-item-label caption>{{ entry.provider }} {{ entry.id }}</q-item-label></q-item-section>
+            <q-item-section side>
+              <span v-if="isCurrentMedia(entry)" class="muted">当前关联</span>
+              <q-btn v-else unelevated no-caps dense color="primary" label="保存关联" @click="selectMedia(entry)"></q-btn>
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <p v-else class="muted">暂无样例匹配</p>
+      </q-card-section>
+    </q-card>
+  </q-dialog>
+  <output v-if="toast" class="toast" role="status">{{ toast }}</output>
+</div>
+</body>
+</html>

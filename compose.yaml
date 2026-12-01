@@ -1,0 +1,32 @@
+services:
+  subforge:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${SUBFORGE_BIND_ADDRESS:-127.0.0.1}:${SUBFORGE_PORT:-8080}:8080"
+    environment:
+      SUBFORGE_API_URL: ${SUBFORGE_API_URL:-https://api.deepseek.com}
+      SUBFORGE_MODEL: ${SUBFORGE_MODEL:-}
+      SUBFORGE_API_KEY: ${SUBFORGE_API_KEY:-}
+      SUBFORGE_JSON_MODE: ${SUBFORGE_JSON_MODE:-1}
+      SUBFORGE_TEMPERATURE: ${SUBFORGE_TEMPERATURE:-1}
+      SUBFORGE_OPENSUBTITLES_KEY: ${SUBFORGE_OPENSUBTITLES_KEY:-}
+      SUBFORGE_OPENSUBTITLES_TOKEN: ${SUBFORGE_OPENSUBTITLES_TOKEN:-}
+      SUBFORGE_OMDB_API_KEY: ${SUBFORGE_OMDB_API_KEY:-}
+      SUBFORGE_MATCH_MEDIA: ${SUBFORGE_MATCH_MEDIA:-1}
+      SUBFORGE_DELIVERY_DIR: ${SUBFORGE_DELIVERY_DIR:-}
+      SUBFORGE_WORKERS: ${SUBFORGE_WORKERS:-3}
+      SUBFORGE_REQUESTS_PER_MINUTE: ${SUBFORGE_REQUESTS_PER_MINUTE:-30}
+      SUBFORGE_WEB_PASSWORD: ${SUBFORGE_WEB_PASSWORD:-}
+    volumes:
+      - projects:/var/lib/subforge
+      - "${SUBFORGE_MEDIA_ROOT:-./media}:/media:ro"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  projects:
