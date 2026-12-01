@@ -1,26 +1,10 @@
 # 字幕工坊 · SubForge
 
-本仓库当前发布开发文档。下文的部署与验收步骤适用于既有的本地 Debian 测试版。
+字幕工坊面向 Debian／OMV，支持多集 ASS／SRT 的翻译、校对、对轴和双语字幕交付。工程记录保存在 SQLite，可用一个 ZIP 备份和恢复。独立的「批量重命名」用于按视频名重命名字幕和可选对轴。
 
-字幕工坊是独立的批量字幕程序。一个工程可导入多集 ASS／SRT，再按各集素材自动选择翻译或校对流程，整批处理。视频、源语字幕、中文初译和辅助译本均为可选素材。字幕可以手动上传，也可以从 OpenSubtitles 查找后添加。处理进度和审阅进度分别展示，用户可逐条批注、手改，确认后批量导出符合条件的成品。
+**当前处于 0.1.0 内部测试阶段。** 测试构建使用 `0.1.0.devN`。首个 Alpha 的发布条件、现有测试结果及待完成工作见[开发进度与 Alpha 验收](docs/implementation-plan.md)。运行以下命令需要包含程序源码的工作区。
 
-另设本地批量工具页，可按视频文件名重命名字幕，也可用 `ffsubsync` 批量对轴。工程模式支持逐集指定时间参照，自动模式优先采用目标视频的完整内封对白字幕。
-
-首版面向 Debian／OMV，采用 Python、NiceGUI 和 SQLite，通过独立接入层连接 OpenAI 兼容模型与字幕检索服务。
-
-视频可从浏览器上传，也可直接在网页中浏览已挂载的 NAS 媒体目录。程序与 NAS 同机时直接读取只读挂载；远端共享可先在 Debian 挂载，再使用同一入口。
-
-## 运行
-
-在 OMV 的 Compose 环境中，将 `.env.example` 复制为 `.env`，把 `SUBFORGE_MEDIA_ROOT` 改为媒体共享路径。默认端口只绑定本机。需要从其他设备访问时，配置局域网绑定地址，并通过 HTTPS 反向代理与 `SUBFORGE_WEB_PASSWORD` 保护工作台。浏览器认证的用户名是 `subforge`。启动后访问 `http://127.0.0.1:8080`，或使用配置的代理地址。
-
-```sh
-docker compose up --build -d
-```
-
-OMV 同机部署可填写媒体共享的本地绝对路径，例如 `/srv/…/Video`。容器只读访问该目录，运行用户 UID 1000 需要具备目录遍历和媒体读取权限。远端 SMB／NFS 或 WebDAV 共享需在 Debian 上先挂载并能正常读取，再将挂载点配置为媒体路径。只使用浏览器上传时可沿用默认媒体路径。
-
-在 Debian 或 Debian WSL 的虚拟环境中，也可以直接运行。工作区位于 Windows 共享路径时，可将虚拟环境和数据放在 Linux 用户目录。
+## 在 Debian 测试
 
 ```sh
 sudo apt-get install ffmpeg fonts-noto-cjk python3-venv
@@ -28,62 +12,23 @@ python3 -m venv "$HOME/.local/share/subforge-dev/venv"
 . "$HOME/.local/share/subforge-dev/venv/bin/activate"
 pip install -e .
 export SUBFORGE_DATA_DIR="$HOME/.local/share/subforge-dev/data"
-export SUBFORGE_MEDIA_DIR=/path/to/your/media
 subforge
 ```
 
-翻译和校对需要 `SUBFORGE_API_URL`、`SUBFORGE_MODEL`、`SUBFORGE_API_KEY`。OpenSubtitles 检索使用独立的 `SUBFORGE_OPENSUBTITLES_KEY`，可选配置 `SUBFORGE_OPENSUBTITLES_TOKEN`。`SUBFORGE_JSON_MODE=0` 可用于要求省略 JSON 模式参数的兼容接口。批量重命名、对轴、人工审阅和保存的任务导出可独立于模型运行。
+打开 <http://127.0.0.1:8080/>。翻译或校对可在「设置」填写 OpenAI 兼容接口地址、模型和密钥，也可用 `SUBFORGE_API_URL`、`SUBFORGE_MODEL`、`SUBFORGE_API_KEY` 提供初始值。OpenSubtitles 使用独立的 `SUBFORGE_OPENSUBTITLES_KEY`，登录令牌可选。挂载的媒体目录通过 `SUBFORGE_MEDIA_DIR` 指定。
 
-## Debian 测试版使用顺序
+- **新建校对**。从工程列表进入，上传字幕或导入挂载目录中的素材。首次成功导入保存草稿。核对逐集角色和时间参照后开始处理。
+- **审阅**。点行对照原文和现译，选择采用建议、保留现译或手动修改，再点「确认本集」。已通过质检的片集才可导出。缺原文时可显式选择仅导出中文。
+- **交付与恢复**。默认双语 ASS，可下载单集或多集 ZIP。绑定且获准写入的源视频目录可直接保存。工程页下载备份，首页恢复为工程副本。
 
-1. 新建工程，批量上传 ASS／SRT 或从 NAS 选取素材。按集检查原语、初译和辅助译本的选择。未标记语言的素材可以手动分配角色。
-2. 有目标视频时，先生成并确认对轴候选。自动优先使用完整内封对白轨，也可锁定外部字幕、音轨或保留原时间。再将可用片集批量入队。
-3. 在「审阅」中按组核对原文，接受、手改或保留现译。需要拆合时调整语义组或确认双语切分。按所需格式预览并导出。
-4. 「批量工具」可直接按视频名重命名或对轴。工程首页可从备份恢复，工程页可下载 SQLite 和原始字幕的快照。已导出的成品与视频由用户另外保留。
+## Compose 部署配置
 
-## 测试
-
-```sh
-python -B -m unittest discover -s tests -v
-```
-
-媒体用例使用临时合成素材。模型与在线字幕用例模拟接口响应。实地验收还需使用目标 NAS、实际模型服务及字幕站账户。
-
-在 OMV 上可直接用服务镜像运行同一套测试。先启动服务并查看健康状态，再把测试目录只读挂载到临时容器。
-
-```sh
-docker compose ps
-docker compose run --rm --no-deps -v "$PWD/tests:/opt/subforge/tests:ro" subforge \
-  python -B -m unittest discover -s tests -v
-```
-
-配置真实服务凭据后，可以显式运行在线验收。`--model` 发送四批合成对白，检查四种处理路线，并记录各批实际耗时和用量。`--subtitles` 按名称检索。加上 `--video` 会读取媒体目录内的相对路径，并额外验证 OpenSubtitles 的指纹精确匹配。请用已知收录的同版视频。`--download` 使用一次下载额度。`--video` 也可单独用于检查挂载和视频轨读取。
-
-```sh
-python -B tests/live_acceptance.py --model
-python -B tests/live_acceptance.py --subtitles 'The Matrix' --language en --year 1999
-```
-
-在目标 OMV 上，可使用 Compose 的服务凭据和只读媒体挂载执行同一检查。将片名和相对路径换成目标共享中的实际样片。
-
-```sh
-docker compose run --rm --no-deps -v "$PWD/tests:/opt/subforge/tests:ro" subforge \
-  python -B tests/live_acceptance.py --model --subtitles 'The Matrix' --language en --year 1999 \
-  --video 'Movies/The Matrix.mkv'
-```
+将 `.env.example` 复制为 `.env`，填写 `SUBFORGE_MEDIA_ROOT`，再运行 `docker compose up --build -d`。默认只绑定本机，媒体挂载只读。允许视频旁交付时，显式提供可写挂载，并设置 `SUBFORGE_DELIVERY_DIR`。局域网访问可通过 HTTPS 反向代理和 `SUBFORGE_WEB_PASSWORD` 保护，认证用户名是 `subforge`。当前镜像构建与目标 OMV 实机验收见[待完成工作](docs/implementation-plan.md#alpha-前待完成)。
 
 ## 开发文档
 
-工程列表、项目内导航和交付方案已确认，待开发。当前 Debian 测试版按上文的操作顺序运行。既有验收和后续开发顺序记录在实现方案中。
+- [产品与工作流规范](docs/design.md)
+- [开发进度、待完成工作与 Alpha 验收](docs/implementation-plan.md)
+- [双语组装](docs/bilingual-workflow.md) · [时间轴与批量工具](docs/timing-and-tools.md) · [工程存储与备份](docs/project-storage.md) · [ASS 样式与署名参考](docs/subtitle-hub-review.md)
 
-[查看项目开发规范](docs/design.md)
-
-[查看逐阶段实现方案与组件选型](docs/implementation-plan.md)
-
-[查看翻译及双语组装流程](docs/bilingual-workflow.md)
-
-[查看时间轴选择与批量工具](docs/timing-and-tools.md)
-
-[查看工程文件、备份与恢复设计](docs/project-storage.md)
-
-[查看 Subtitle Hub 样式与署名参考](docs/subtitle-hub-review.md)
+运行 `python -B -m unittest discover -s tests -v` 复测。静态前端演示用 `python -B preview/serve.py` 启动，打开 <http://127.0.0.1:8090/>，工程状态保存在浏览器。实际服务的端到端验收使用 Debian 测试版。
